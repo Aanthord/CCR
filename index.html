@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <base href="/CCR/">
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CCR · Config Coordinator</title>
+  <style>
+    :root { --bg:#0b0f14; --panel:#141a21; --ink:#d6e2f0; --muted:#9ab; --accent:#7dd3fc; --bad:#ff6b6b; --good:#22c55e; --warn:#f59e0b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Inter, "Helvetica Neue", Arial; background: var(--bg); color: var(--ink); }
+    header { padding: 16px 20px; border-bottom: 1px solid #223; background: #0e141b; position: sticky; top: 0; z-index: 10; }
+    header h1 { margin: 0; font-size: 18px; letter-spacing: .3px; }
+    .container { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px; padding: 16px; }
+    .panel { background: var(--panel); border: 1px solid #1f2732; border-radius: 14px; padding: 14px; box-shadow: 0 4px 24px rgba(0,0,0,.25); }
+    .panel h2 { font-size: 14px; font-weight: 700; margin: 0 0 10px; color: var(--muted); letter-spacing: .4px; }
+    textarea, input[type="text"], input[type="password"], select { width: 100%; background: #0f141b; color: var(--ink); border: 1px solid #203040; border-radius: 10px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    textarea { min-height: 140px; resize: vertical; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .btn { cursor: pointer; border: 1px solid #234; background: #111923; color: var(--ink); padding: 8px 12px; border-radius: 10px; font-size: 13px; transition: .15s all ease; }
+    .btn:hover { background: #172232; border-color: #2a4158; }
+    .btn.primary { background: #0b2534; border-color: #246; }
+    .btn.good { border-color: #1f5132; background: #0e2416; }
+    .btn.warn { border-color: #4a3a1a; background: #20180a; }
+    .btn.bad { border-color: #552; background: #221; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid #2b3947; background: #0d1420; font-size: 11px; color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    .notice { font-size: 12px; color: var(--muted); line-height: 1.4; }
+    .ok { color: var(--good); }
+    .err { color: var(--bad); }
+    details { border: 1px dashed #2a3544; border-radius: 10px; padding: 8px 10px; }
+    summary { cursor: pointer; color: var(--muted); }
+    @media (max-width: 980px) { .container { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CCR · Config Coordinator (Global PSK Protocol)</h1>
+  </header>
+  <div class="container">
+    <section class="panel" style="grid-column:1 / -1; display:none" id="globalBanner">
+      <div class="row">
+        <div class="pill">Global</div>
+        <div class="notice">State: <code id="globalStateMeta"></code>
+          <button class="btn" id="btnRefresh">Refresh</button>
+          <button class="btn good" id="btnAPI">API Docs</button>
+        </div>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Compose</h2>
+      <textarea id="jsonInput" placeholder='{"service":"alpha"}\n{"service":"beta"}'></textarea>
+      <div class="row"><button class="btn" id="btnAdd">Add</button><button class="btn" id="btnClear">Clear</button><span id="countStat" class="notice">0</span></div>
+      <div class="row" style="margin-top:8px"><select id="mode"><option value="array">Array</option><option value="deepmerge">Merge</option></select><input id="dedupKey" type="text" placeholder="dedup key" /></div>
+      <details><summary>Current</summary><pre id="itemsPreview" class="mono"></pre></details>
+      <div class="row" style="margin-top:10px"><button class="btn primary" id="btnExport">Export</button><button class="btn" id="btnCopy">Copy</button><button class="btn" id="btnDownload">Download</button></div>
+      <textarea id="exportOut" readonly placeholder="Signed payload"></textarea>
+    </section>
+    <section class="panel">
+      <h2>Guardrails</h2>
+      <input id="psk" type="password" placeholder="Set PSK" />
+      <div class="row"><button class="btn" id="btnShowPSK">Show</button><button class="btn warn" id="btnWipePSK">Wipe</button><label class="notice"><input type="checkbox" id="rememberPSK"/> Remember</label></div>
+      <textarea id="verifyIn" placeholder='Paste remote payload'></textarea>
+      <div class="row"><button class="btn" id="btnVerify">Verify</button><button class="btn good" id="btnAcceptRotate" disabled>Rotate</button><span id="verifyStatus" class="notice"></span></div>
+    </section>
+  </div>
+  <script>
+    const $ = (id)=>document.getElementById(id);
+    const toHex = (buf)=>[...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+    const stableStringify=v=>{const s=new WeakSet(),w=x=>x&&typeof x=="object"?(s.has(x)?(function(){throw 0}()):s.add(x),Array.isArray(x)?`[${x.map(w).join(',')}]`:`{${Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+w(x[k])).join(',')}}`):JSON.stringify(x);return w(v)};
+    async function sha256Hex(d){return toHex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(d)))};
+    async function hmacSha256Hex(k,d){const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(k),{name:'HMAC',hash:'SHA-256'},false,['sign']);return toHex(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(d)))};
+    function download(f,t){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:'application/json'}));a.download=f;a.click();}
+    let items=[];let verified=null;
+    const CCR={owner:'aanthord',repo:'CCR',branch:'main',state:'state/latest.json',inbox:'inbox'};
+    function render(){ $('countStat').textContent=items.length; $('itemsPreview').textContent=JSON.stringify(items,null,2);} 
+    function parseInput(t){t=t.trim();if(!t)return[];try{const j=JSON.parse(t);return Array.isArray(j)?j:[j]}catch{ return t.split(/\n+/).map(x=>JSON.parse(x))}}
+    function dedup(arr,key){if(!key)return arr;const m=new Map();for(const o of arr) if(o&&key in o)m.set(o[key],o);return [...m.values()];}
+    function deepMerge(os){const o={};for(const a of os)for(const k in a) o[k]=a[k];return o;}
+    function getPSK(){return $('psk').value||'';}
+    function ensurePSK(){if(!getPSK()){alert('Set PSK');return false;}return true;}
+    function loadPSK(){const s=localStorage.getItem('ccr_psk');if(s){$('psk').value=s;$('rememberPSK').checked=true;}}
+    function savePSK(){if($('rememberPSK').checked)localStorage.setItem('ccr_psk',getPSK());else localStorage.removeItem('ccr_psk');}
+    async function buildExport(){if(!ensurePSK()||!items.length)return;const mode=$('mode').value,key=$('dedupKey').value.trim();let d=dedup(items,key);d=mode==='deepmerge'?deepMerge(d):d;const canon=await sha256Hex(stableStringify(d));const ts=new Date().toISOString();const nonce=crypto.getRandomValues(new Uint32Array(4)).join('-')+':'+ts;const meta={mode,count:Array.isArray(d)?d.length:Object.keys(d).length,dedupKey:key||null,ts,nonce,canon};const core={meta,data:d};const sig=await hmacSha256Hex(getPSK(),stableStringify(core));const psk_next=await hmacSha256Hex(getPSK(),'rotate:'+nonce);const out={...core,sig,psk_next};const s=JSON.stringify(out,null,2);$('exportOut').value=s;$('psk').value=psk_next;savePSK();return s;}
+    async function verify(){if(!getPSK())return alert('Set PSK');let p;try{p=JSON.parse($('verifyIn').value);}catch{return $('verifyStatus').textContent='bad json';}const core={meta:p.meta,data:p.data};const sig=await hmacSha256Hex(getPSK(),stableStringify(core));const ok=sig===p.sig;if(ok){$('verifyStatus').textContent='valid';verified=p;$('btnAcceptRotate').disabled=false;}else{$('verifyStatus').textContent='mismatch';verified=null;}}
+    $('btnAcceptRotate').onclick=()=>{if(!verified)return;$('psk').value=verified.psk_next;savePSK();$('verifyStatus').textContent='rotated';verified=null;}
+    $('btnAdd').onclick=()=>{try{items.push(...parseInput($('jsonInput').value));$('jsonInput').value='';render();}catch(e){alert(e.message);}};
+    $('btnClear').onclick=()=>{items=[];render();};
+    $('btnExport').onclick=async()=>{await buildExport();};
+    $('btnCopy').onclick=async()=>{const t=$('exportOut').value;if(t)await navigator.clipboard.writeText(t);};
+    $('btnDownload').onclick=()=>{const t=$('exportOut').value;if(t)download('payload.json',t);};
+    $('btnVerify').onclick=verify;
+    $('btnShowPSK').onclick=()=>{$('psk').type=$('psk').type==='password'?'text':'password';};
+    $('rememberPSK').onchange=savePSK;
+    $('psk').oninput=savePSK;
+    loadPSK();render();
+    async function getState(){try{const r=await fetch(`https://raw.githubusercontent.com/${CCR.owner}/${CCR.repo}/${CCR.branch}/${CCR.state}`,{cache:'no-store'});if(!r.ok)throw 0;const j=await r.json();$('globalBanner').style.display='';$('globalStateMeta').textContent=j.meta?`${j.meta.count}@${j.meta.ts}`:'unknown';return j;}catch{return null;}}
+    $('btnRefresh').onclick=getState;getState();
+    async function submitPR({token,payload,title}){const gh='https://api.github.com';const path=`${CCR.inbox}/payload-${Date.now()}.json`;const repo=await fetch(`${gh}/repos/${CCR.owner}/${CCR.repo}`,{headers:{Authorization:`Bearer ${token}`}}).then(r=>r.json());const base=repo.default_branch||CCR.branch;const ref=await fetch(`${gh}/repos/${CCR.owner}/${CCR.repo}/git/ref/heads/${base}`).then(r=>r.json());const br=`ccr-${Date.now()}`;await fetch(`${gh}/repos/${CCR.owner}/${CCR.repo}/git/refs`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({ref:`refs/heads/${br}`,sha:ref.object.sha})});await fetch(`${gh}/repos/${CCR.owner}/${CCR.repo}/contents/${path}`,{method:'PUT',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({message:`CCR: ${title}`,content:btoa(unescape(encodeURIComponent(payload))),branch:br})});const pr=await fetch(`${gh}/repos/${CCR.owner}/${CCR.repo}/pulls`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},body:JSON.stringify({title:`[CCR] ${title}`,head:br,base:base})}).then(r=>r.json());return pr.html_url;}
+    $('btnAPI').onclick=()=>{alert('GET: https://raw.githubusercontent.com/aanthord/CCR/main/state/latest.json\nPOST: via GitHub PR using submitPR(token,payload)');};
+  </script>
+</body>
+</html>
